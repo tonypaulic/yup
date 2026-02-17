@@ -47,7 +47,7 @@ fi
 
 # do the genmon
 echo "<icon>$ICON</icon>"
-echo -e "<iconclick>xfce4-terminal -T 'Sysytem Update' --color-bg '#032665' --color-text orange --icon update --disable-server --class update -e $YUP2</iconclick>"
+echo -e "<iconclick>xfce4-terminal -T 'System Update' --color-bg '#032665' --color-text orange --icon update --disable-server --class update -e $YUP2</iconclick>"
 if [[ $NUM_UPDATES -gt 0 ]]; then
 	echo "<tool><b>---=== Updates available ===---</b>"
 	echo " "
