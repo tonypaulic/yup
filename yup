@@ -1,66 +1,100 @@
-#!/bin/bash
-# genmon update notifier and processor
+#!/bin/sh
+#
+# genmon script: update notifier and processor for Arch-based distros
 # requires: xfce4-genmon-plugin pacman-contrib yay(AUR)
 
-##############################################################
-# CONFIGURABLE ITEMS
-#
-# panel icon to use when updates are available
-ICON_UPDATES_AVAILABLE="ua"
-#
-# panel icon to use when system is up to date
-#
-ICON_UPTODATE="u2d"
-#
-# icon to use in notification bubble when notifying of updates
-ICON_NOTIFY="ua"
-#
-# location of secondary execution file
-YUP2="/tmp/yup2"
-##############################################################
+# --- Settings ----------------------------------------------------------------
+
+ICON_UPDATES_AVAILABLE="ua_b"				# updates available panel icon
+ICON_UPTODATE="u2d_b"						# system up to date panel icon
+ICON_NOTIFY="ua_b"							# notification icon
+YUP2="${XDG_RUNTIME_DIR:-/tmp}/yup2"	# location of secondary execution file
+PACMAN_LOG=/var/log/pacman.log			# pacman log (used for install date)
+TERM_TITLE="System Update"					# title of the update terminal window
+
+# --- Support Functions -------------------------------------------------------
+
+# escape text for Pango markup
+esc () {
+	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+# get the plugin id for manual refresh
+SCRIPT_NAME=$(basename "$0")
+PLUGIN_ID=$(xfconf-query -c xfce4-panel -lv 2>/dev/null |
+	awk -F'[-/]' -v s="/$SCRIPT_NAME" '$5 ~ /^command/ && index($0, s) { print $4; exit }')
 
 # create secondary execution file to run yay and refresh plugin
-cat << EOF > $YUP2
-#!/bin/bash
+cat > "$YUP2" <<EOF
+#!/bin/sh
 yay -Syu
-echo 
-echo \"===== Done - Press enter to exit =====\"
-read
-xfce4-panel --plugin-event=genmon-$(xfconf-query -c xfce4-panel -lv | grep yup | awk '{print $1}' | tr -dc '0-9'):refresh:bool:true
+printf '\n===== Done - Press enter to exit =====\n'
+read -r _
+xfce4-panel --plugin-event=genmon-$PLUGIN_ID:refresh:bool:true
 exit 0
 EOF
-chmod +x $YUP2
+chmod +x "$YUP2"
 
-# get updates informtation
-LU=$(checkupdates && yay -Qua)
-LIST_UPDATES=$(echo $LU | sed 's/ /\n/4;P;D' | sed -e 's/^/  /g')
-NUM_UPDATES=$(echo $LU | sed 's/ /\n/4;P;D' | sed '/^$/d' | wc -l)
-SUMMARY=$(yay -Ps | grep -A5 "Total installed" | sed 's#/var.*pkg/##' | sed 's#/home/toz/.cache/yay##g' | sed -e 's/==> /  /g' | column -s ':' -t)
-PINS=$(sed -n "/ installed $1/{s/].*/]/p;q}" /var/log/pacman.log | tr -d '[]' | sed 's/T/ /' | sed 's/+.*//')
+# --- Get the data ------------------------------------------------------------
 
-if [ $NUM_UPDATES -gt 0 ]; then
+# check for repo updates
+REPO=$(checkupdates 2>/dev/null)
+case $? in
+	0|2) REPO_ERR="" ;;
+	*)   REPO_ERR=1 ;;
+esac
+
+# check for AUR updates
+AUR=$(yay -Qua 2>/dev/null)
+
+# list one "pkg old -> new" per line in tooltip (ignore IgnorePkg)
+LU=$(printf '%s\n%s\n' "$REPO" "$AUR" |
+	awk 'NF >= 4 && tolower($5) !~ /ignored/ { print $1, $2, $3, $4 }')
+LIST_UPDATES=$(printf '%s\n' "$LU" | sed -e '/^$/d' -e 's/^/  /')
+NUM_UPDATES=$(printf '%s\n' "$LU" | grep -c .)
+
+# package statistics for tooltip
+SUMMARY=$(yay -Ps 2>/dev/null | awk '
+	{ gsub(/\033\[[0-9;]*m/, "") }
+	/Total installed/ { n = 6 }
+	n-- > 0 {
+		sub(/^==> /, ""); gsub(/ \/[^:]*:/, ":")
+		i = index($0, ":"); if (i == 0) next
+		k = substr($0, 1, i - 1); v = substr($0, i + 1)
+		sub(/[ \t]+$/, "", k); sub(/^[ \t]+/, "", v)
+		printf "  %-34s %s\n", k, v
+	}')
+
+# get system install date (first "installed" entry in the pacman log)
+PINS=$(awk -v p=" installed $1" 'index($0, p) {
+		d = substr($0, 2, index($0, "]") - 2)
+		sub(/T/, " ", d); sub(/[+-][0-9][0-9][0-9][0-9]$/, "", d)
+		print d; exit }' "$PACMAN_LOG" 2>/dev/null)
+
+# decide which icon to use and send notification if updates available
+if [ "$NUM_UPDATES" -gt 0 ]; then
 	ICON=$ICON_UPDATES_AVAILABLE
-	notify-send -i $ICON_NOTIFY "System Status" "Updates are available"
+	notify-send -i "$ICON_NOTIFY" "System Status" "Updates available: $NUM_UPDATES"
 else
 	ICON=$ICON_UPTODATE
 fi
 
-# do the genmon
-echo "<icon>$ICON</icon>"
-echo -e "<iconclick>xfce4-terminal -T 'System Update' --color-bg '#032665' --color-text orange --icon update --disable-server --class update -e $YUP2</iconclick>"
-if [[ $NUM_UPDATES -gt 0 ]]; then
-	echo "<tool><b>---=== Updates available ===---</b>"
-	echo " "
-	echo "$LIST_UPDATES"
-else
-	echo "<tool><b>---=== System is up to date ===---</b>"
-	echo " "
-    echo "Install date: $PINS"
-    echo " "
-	echo "<tt><small>$SUMMARY</small></tt>"
-fi
-echo " "
-echo "<small><i>Last checked: $(date)</i></small></tool>"
-	
-exit 0
+# --- Show it -----------------------------------------------------------------
 
+printf '<icon>%s</icon>\n' "$ICON"
+printf "<iconclick>xfce4-terminal -T '%s' --color-bg '#032665' --color-text orange --icon update -e %s</iconclick>\n" \
+	"$TERM_TITLE" "$YUP2"
+if [ "$NUM_UPDATES" -gt 0 ]; then
+	printf '<tool><b>---=== Updates available (%s) ===---</b>\n\n' "$NUM_UPDATES"
+	printf '%s\n' "$(esc "$LIST_UPDATES")"
+else
+	printf '<tool><b>---=== System is up to date ===---</b>\n\n'
+	printf 'Install date: %s\n\n' "$(esc "$PINS")"
+	printf '<tt><small>%s</small></tt>\n' "$(esc "$SUMMARY")"
+fi
+if [ -n "$REPO_ERR" ]; then
+	printf '\n<b>Warning:</b> repository check failed (offline?)\n'
+fi
+printf '\n<small><i>Last checked: %s</i></small></tool>\n' "$(date)"
+
+exit 0
